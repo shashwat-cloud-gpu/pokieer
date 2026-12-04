@@ -8,6 +8,8 @@
 
 **PokieeR** is a real-time multiplayer **No-Limit Texas Hold'em** web application featuring a seated **first-person 3D casino experience** built with Three.js and React Three Fiber, an authoritative Node.js/Socket.IO game server with strict hidden-card isolation, and multi-tier poker AI bots for solo practice or mixed human/bot rooms.
 
+**Play Live:** https://pokieer-production.up.railway.app
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/shashwat-cloud-gpu/pokieer)
 
 ---
