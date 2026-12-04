@@ -7,6 +7,7 @@ import { LandingScreen } from './components/LandingScreen';
 import { LobbyScreen } from './components/LobbyScreen';
 import { PokerTableScreen } from './components/PokerTableScreen';
 import { GuideModal } from './components/GuideModal';
+import { soundEngine } from './utils/soundEngine';
 
 export function App() {
   const {
@@ -34,6 +35,12 @@ export function App() {
 
   const [guideOpen, setGuideOpen] = useState(false);
   const [beginnerAssistActive, setBeginnerAssistActive] = useState(true);
+  const [isMuted, setIsMuted] = useState(() => soundEngine.isMuted());
+
+  const handleToggleMute = () => {
+    const nextMuted = soundEngine.toggleMuted();
+    setIsMuted(nextMuted);
+  };
 
   const handleCreateRoom = async (
     payload: {
@@ -56,18 +63,22 @@ export function App() {
 
   return (
     <div
-      className={`min-h-dvh bg-[#0e1013] text-stone-100 flex flex-col ${
-        isTableActive ? 'lg:h-dvh lg:overflow-hidden' : ''
+      className={`min-h-dvh bg-[#0b090d] text-stone-100 flex flex-col ${
+        isTableActive ? 'h-dvh overflow-hidden' : ''
       }`}
     >
-      <Header
-        isConnected={isConnected}
-        roomState={roomState}
-        onOpenGuide={() => setGuideOpen(true)}
-        onLeaveRoom={leaveRoom}
-        beginnerAssistActive={beginnerAssistActive}
-        onToggleBeginnerAssist={() => setBeginnerAssistActive((v) => !v)}
-      />
+      {!isTableActive && (
+        <Header
+          isConnected={isConnected}
+          roomState={roomState}
+          onOpenGuide={() => setGuideOpen(true)}
+          onLeaveRoom={leaveRoom}
+          beginnerAssistActive={beginnerAssistActive}
+          onToggleBeginnerAssist={() => setBeginnerAssistActive((v) => !v)}
+          isMuted={isMuted}
+          onToggleMute={handleToggleMute}
+        />
+      )}
 
       {/* Global Error Toast */}
       {error && (
@@ -117,8 +128,14 @@ export function App() {
           <PokerTableScreen
             roomState={roomState}
             viewerPlayerId={playerId}
+            isConnected={isConnected}
             countdown={countdown}
             beginnerAssistActive={beginnerAssistActive}
+            isMuted={isMuted}
+            onToggleMute={handleToggleMute}
+            onToggleBeginnerAssist={() => setBeginnerAssistActive((v) => !v)}
+            onOpenGuide={() => setGuideOpen(true)}
+            onLeaveRoom={leaveRoom}
             onSendAction={sendAction}
             onRebuy={rebuy}
             onReturnToLobby={returnToLobby}

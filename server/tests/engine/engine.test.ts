@@ -142,6 +142,10 @@ describe('Texas Holdem Engine (/server/src/engine)', () => {
       expect(state.activeSeatIndex).toBe(1);
       expect(state.seats.find((s) => s.seatIndex === 1)!.currentStreetBet).toBe(10);
       expect(state.seats.find((s) => s.seatIndex === 6)!.currentStreetBet).toBe(20);
+      expect(state.totalPot).toBe(30);
+      expect(state.pots).toEqual([
+        { id: 'main', amount: 30, eligibleSeatIndexes: [1, 6] },
+      ]);
 
       // Position map for heads-up
       expect(getSeatPositionMap(state)).toEqual({ 1: 'BTN', 6: 'BB' });
@@ -192,6 +196,19 @@ describe('Texas Holdem Engine (/server/src/engine)', () => {
       expect(state.bigBlindSeatIndex).toBe(0);
       // UTG (left of BB=0) is seat 3
       expect(state.activeSeatIndex).toBe(3);
+
+      // Blinds 10/20 with no player all-in MUST stay in a single Main Pot of 30 (zero side pots)
+      expect(state.totalPot).toBe(30);
+      expect(state.pots).toEqual([
+        { id: 'main', amount: 30, eligibleSeatIndexes: [0, 8] },
+      ]);
+
+      // UTG raising without any player all-in also stays in a single Main Pot
+      const raisedState = applyAction(state, 3, { type: 'RAISE', amount: 60 });
+      expect(raisedState.totalPot).toBe(90);
+      expect(raisedState.pots).toEqual([
+        { id: 'main', amount: 90, eligibleSeatIndexes: [0, 3, 8] },
+      ]);
 
       expect(getSeatPositionMap(state)).toEqual({
         7: 'BTN',

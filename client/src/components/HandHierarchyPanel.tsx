@@ -18,7 +18,7 @@ interface HandHierarchyPanelProps {
 interface LadderTier {
   category: HandCategory;
   label: string;
-  rankOrder: number; // 1 = weakest (High Card) .. 9 = Straight Flush (10 = Royal Flush)
+  rankOrder: number; // 1 = weakest (High Card) .. 10 = strongest (Royal Flush)
   displayRank: string;
   summary: string;
   sampleHand: [Card, Card, Card, Card, Card];
@@ -33,7 +33,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'HIGH_CARD',
     label: 'High Card',
     rankOrder: 1,
-    displayRank: '09',
+    displayRank: '#10',
     summary: 'No pair or combo. Highest single card plays.',
     sampleHand: REFERENCE_BY_CATEGORY.get('HIGH_CARD')!.sampleHand,
   },
@@ -41,7 +41,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'ONE_PAIR',
     label: 'One Pair',
     rankOrder: 2,
-    displayRank: '08',
+    displayRank: '#09',
     summary: 'Two cards of matching rank. Beats High Card.',
     sampleHand: REFERENCE_BY_CATEGORY.get('ONE_PAIR')!.sampleHand,
   },
@@ -49,7 +49,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'TWO_PAIR',
     label: 'Two Pair',
     rankOrder: 3,
-    displayRank: '07',
+    displayRank: '#08',
     summary: 'Two distinct pairs + kicker. Beats One Pair & below.',
     sampleHand: REFERENCE_BY_CATEGORY.get('TWO_PAIR')!.sampleHand,
   },
@@ -57,7 +57,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'THREE_OF_A_KIND',
     label: 'Three of a Kind',
     rankOrder: 4,
-    displayRank: '06',
+    displayRank: '#07',
     summary: 'Three cards of one rank. Beats Two Pair & below.',
     sampleHand: REFERENCE_BY_CATEGORY.get('THREE_OF_A_KIND')!.sampleHand,
   },
@@ -65,7 +65,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'STRAIGHT',
     label: 'Straight',
     rankOrder: 5,
-    displayRank: '05',
+    displayRank: '#06',
     summary: 'Five consecutive cards of mixed suits.',
     sampleHand: REFERENCE_BY_CATEGORY.get('STRAIGHT')!.sampleHand,
   },
@@ -73,7 +73,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'FLUSH',
     label: 'Flush',
     rankOrder: 6,
-    displayRank: '04',
+    displayRank: '#05',
     summary: 'Any five cards of the same suit.',
     sampleHand: REFERENCE_BY_CATEGORY.get('FLUSH')!.sampleHand,
   },
@@ -81,7 +81,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'FULL_HOUSE',
     label: 'Full House',
     rankOrder: 7,
-    displayRank: '03',
+    displayRank: '#04',
     summary: 'Three of a kind paired with two of another rank.',
     sampleHand: REFERENCE_BY_CATEGORY.get('FULL_HOUSE')!.sampleHand,
   },
@@ -89,7 +89,7 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'FOUR_OF_A_KIND',
     label: 'Four of a Kind',
     rankOrder: 8,
-    displayRank: '02',
+    displayRank: '#03',
     summary: 'All four cards of one rank + kicker.',
     sampleHand: REFERENCE_BY_CATEGORY.get('FOUR_OF_A_KIND')!.sampleHand,
   },
@@ -97,15 +97,22 @@ const LADDER_TIERS: LadderTier[] = [
     category: 'STRAIGHT_FLUSH',
     label: 'Straight Flush',
     rankOrder: 9,
-    displayRank: '01',
-    summary: 'Five suited consecutive cards (A-high = Royal Flush).',
+    displayRank: '#02',
+    summary: 'Five suited consecutive cards (e.g., 9-8-7-6-5 suited).',
     sampleHand: REFERENCE_BY_CATEGORY.get('STRAIGHT_FLUSH')!.sampleHand,
+  },
+  {
+    category: 'ROYAL_FLUSH',
+    label: 'Royal Flush',
+    rankOrder: 10,
+    displayRank: '#01',
+    summary: 'A-K-Q-J-10 all of the same suit. Unbeatable #1 hand.',
+    sampleHand: REFERENCE_BY_CATEGORY.get('ROYAL_FLUSH')!.sampleHand,
   },
 ];
 
 function getTierRankOrder(category: HandCategory | null | undefined): number | null {
   if (!category) return null;
-  if (category === 'ROYAL_FLUSH') return 9;
   const match = LADDER_TIERS.find((t) => t.category === category);
   return match?.rankOrder ?? null;
 }
@@ -147,7 +154,7 @@ export function HandHierarchyPanel({
         </div>
         {activeRankOrder !== null && (
           <span className="rounded-md bg-[#d4a853]/15 border border-[#d4a853]/35 px-2 py-0.5 text-[10px] font-bold text-[#e5be6d] tabular-nums">
-            Beats {activeRankOrder - 1}/8
+            Beats {activeRankOrder - 1}/9
           </span>
         )}
       </div>
@@ -171,8 +178,8 @@ export function HandHierarchyPanel({
           const hasDraw = !isCurrent && drawCategories.includes(tier.category);
           const isSelected = selectedCategory === tier.category;
 
-          // Subtle proportional strength bar width (18% -> 100%)
-          const strengthPct = Math.round((tier.rankOrder / 9) * 100);
+          // Subtle proportional strength bar width (10% -> 100%)
+          const strengthPct = Math.round((tier.rankOrder / 10) * 100);
 
           return (
             <button

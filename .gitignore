@@ -8,3 +8,4 @@ npm-debug.log*
 .env.local
 coverage/
 *.tsbuildinfo
+verify_*.png

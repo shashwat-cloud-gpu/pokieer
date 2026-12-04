@@ -1,6 +1,14 @@
 import type { Card, EvaluatedHand, Suit } from '@pokieer/shared';
 import { evaluateBestHand } from '@pokieer/shared/evaluator';
 
+export type BoardClass =
+  | 'DRY_HIGH'
+  | 'DRY_LOW'
+  | 'PAIRED'
+  | 'TWO_TONE_CONNECTED'
+  | 'MONOTONE'
+  | 'FOUR_STRAIGHT_OR_FLUSH';
+
 export interface BoardTexture {
   isPaired: boolean;
   hasTripsOnBoard: boolean;
@@ -14,6 +22,7 @@ export interface BoardTexture {
   wetnessScore: number;
   isDry: boolean;
   dominantSuit: Suit | null;
+  boardClass: BoardClass;
 }
 
 export type MadeTier = 'MONSTER' | 'STRONG' | 'MEDIUM' | 'WEAK_MADE' | 'AIR';
@@ -49,6 +58,9 @@ export interface PostflopHandAnalysis {
   totalOuts: number;
   rawDrawEquity: number;
   blockerScore: number;
+  blocksNutFlush: boolean;
+  blocksStraight: boolean;
+  unblocksMissedDraws: boolean;
   playsBoardOnly: boolean;
 }
 
@@ -87,6 +99,7 @@ export function analyzeBoardTexture(communityCards: Card[]): BoardTexture {
       wetnessScore: 0,
       isDry: true,
       dominantSuit: null,
+      boardClass: 'DRY_LOW',
     };
   }
 
@@ -156,6 +169,21 @@ export function analyzeBoardTexture(communityCards: Card[]): BoardTexture {
 
   wetnessScore = Math.max(0, Math.min(1, wetnessScore));
 
+  let boardClass: BoardClass;
+  if (fourFlushOnBoard || fourStraightOnBoard) {
+    boardClass = 'FOUR_STRAIGHT_OR_FLUSH';
+  } else if (flushPossible) {
+    boardClass = 'MONOTONE';
+  } else if (isPaired) {
+    boardClass = 'PAIRED';
+  } else if (wetnessScore >= 0.34 || straightPossible || (twoTone && closePairs >= 1)) {
+    boardClass = 'TWO_TONE_CONNECTED';
+  } else if (highCardRank >= 11) {
+    boardClass = 'DRY_HIGH';
+  } else {
+    boardClass = 'DRY_LOW';
+  }
+
   return {
     isPaired,
     hasTripsOnBoard,
@@ -169,7 +197,37 @@ export function analyzeBoardTexture(communityCards: Card[]): BoardTexture {
     wetnessScore,
     isDry: wetnessScore < 0.34,
     dominantSuit: maxSuitCount >= 2 ? dominantSuit : null,
+    boardClass,
   };
+}
+
+/**
+ * Geometric c-bet / barrel pot fraction calibrated to board texture and street polarity:
+ * - Dry high / paired boards: 28%-35% pot
+ * - Wet connected / draw-heavy boards: 62%-75% pot
+ * - Polarized river value/bluff: 82%-115% pot
+ */
+export function computeGeometricCBetFraction(
+  texture: BoardTexture,
+  street: 'FLOP' | 'TURN' | 'RIVER',
+  isPolarized = false
+): number {
+  if (street === 'RIVER' && isPolarized) {
+    return texture.boardClass === 'TWO_TONE_CONNECTED' ? 0.92 : 1.05;
+  }
+  switch (texture.boardClass) {
+    case 'DRY_HIGH':
+    case 'PAIRED':
+      return street === 'FLOP' ? 0.32 : 0.55;
+    case 'DRY_LOW':
+      return street === 'FLOP' ? 0.42 : 0.6;
+    case 'TWO_TONE_CONNECTED':
+      return street === 'FLOP' ? 0.68 : 0.74;
+    case 'MONOTONE':
+      return street === 'FLOP' ? 0.36 : 0.62;
+    case 'FOUR_STRAIGHT_OR_FLUSH':
+      return 0.52;
+  }
 }
 
 export function analyzePostflopHand(
@@ -509,18 +567,43 @@ export function analyzePostflopHand(
         ? Math.min(0.36, totalOuts * 0.0215)
         : 0;
 
-  // Blocker score: holding high cards matching dominant suit or high board/top cards
+  // Blocker intelligence: nut flush blockers, straight blockers, and unblocking missed draws
   let blockerScore = 0;
+  let blocksNutFlush = false;
+  let blocksStraight = false;
+  const missedDrawSuits = new Set<Suit>();
+  for (const [s, cnt] of boardSuitCounts.entries()) {
+    if (cnt === 2) missedDrawSuits.add(s);
+  }
+  let blocksMissedFlush = false;
+
   for (const c of holeCards) {
     if (texture.dominantSuit && c.suit === texture.dominantSuit) {
-      if (c.rank === 14) blockerScore += 0.55;
-      else if (c.rank === 13) blockerScore += 0.35;
-      else if (c.rank >= 11) blockerScore += 0.2;
+      if (c.rank === 14) {
+        blockerScore += 0.58;
+        blocksNutFlush = true;
+      } else if (c.rank === 13) {
+        blockerScore += 0.38;
+        blocksNutFlush = texture.flushPossible || texture.fourFlushOnBoard;
+      } else if (c.rank >= 11) {
+        blockerScore += 0.22;
+      }
+    }
+    if (missedDrawSuits.has(c.suit)) {
+      blocksMissedFlush = true;
     }
     if (c.rank === maxBoardRank) blockerScore += 0.25;
     else if (c.rank === 14) blockerScore += 0.2;
+
+    if (texture.straightPossible || texture.fourStraightOnBoard) {
+      if (uniqueBoardRanksDesc.some((br) => Math.abs(br - c.rank) <= 2)) {
+        blocksStraight = true;
+        blockerScore += 0.14;
+      }
+    }
   }
   blockerScore = Math.min(1, blockerScore);
+  const unblocksMissedDraws = !blocksMissedFlush && !blocksStraight;
 
   return {
     evaluated,
@@ -539,6 +622,9 @@ export function analyzePostflopHand(
     totalOuts,
     rawDrawEquity,
     blockerScore,
+    blocksNutFlush,
+    blocksStraight,
+    unblocksMissedDraws,
     playsBoardOnly,
   };
 }

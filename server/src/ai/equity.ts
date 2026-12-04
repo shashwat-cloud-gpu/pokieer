@@ -15,6 +15,13 @@ import {
   getPreflopHandStrength,
   getUnseenCards,
 } from './cards.js';
+import {
+  CALL_OPEN_RANGES,
+  mapPositionGroup,
+  RFI_RANGES,
+  THREE_BET_VALUE_LP,
+  toHandCode,
+} from './preflopRanges.js';
 import { getOpponentExploitProfile, type OpponentExploitProfile } from './stats.js';
 
 export interface EquityResult {
@@ -268,13 +275,13 @@ function buildBasicWeightedRangeForHigh(
 }
 
 /**
- * High-tier Monte Carlo equity estimation (300–500 rollouts).
+ * High-tier Monte Carlo equity estimation (400+ rollouts).
  * Draws ONLY from unseen deck cards = 52 minus bot's holeCards and communityCards.
  */
 export function estimateEquityHigh(
   observation: BotObservation,
   rng: () => number,
-  rollouts = 360
+  rollouts = 420
 ): EquityResult {
   const { holeCards, publicState } = observation;
   const community = publicState.communityCards;
@@ -285,8 +292,7 @@ export function estimateEquityHigh(
     return { equity: 1, rollouts: 0, villainRangeCapped: true };
   }
 
-  // Clamp rollouts cleanly in [300, 500]
-  const totalRollouts = Math.max(300, Math.min(500, Math.round(rollouts)));
+  const totalRollouts = Math.max(350, Math.min(550, Math.round(rollouts)));
   const boardNeeded = Math.max(0, 5 - community.length);
   const modeledStories = stories.slice(0, 3);
   const ranges = modeledStories.map((s) =>
@@ -505,6 +511,8 @@ function buildWeightedRangeForOpponent(
   const riverBoard = communityCards.slice(0, 5);
 
   const posScore = getPositionScore(story.position);
+  const posGroup = mapPositionGroup(story.position);
+  const rfiKey = posGroup === 'BB' ? 'BTN' : posGroup;
   const { vpip, pfr, af, isCallingStation, isManiac, isNit } = story.profile;
 
   const rawWeighted: Array<{ c1: Card; c2: Card; weight: number; madeScore: number }> = [];
@@ -513,14 +521,15 @@ function buildWeightedRangeForOpponent(
 
   for (const [c1, c2] of selectedPairs) {
     const preStrength = getPreflopHandStrength([c1, c2]);
+    const handCode = toHandCode([c1, c2]);
     const suited = c1.suit === c2.suit;
     const isWheelA = suited && Math.max(c1.rank, c2.rank) === 14 && Math.min(c1.rank, c2.rank) <= 5;
     let weight = 0.05;
 
-    // 1. Preflop range weighting
+    // 1. 169-grid Positional + Tendency Preflop Range Weighting
     if (story.preflopRole === 'THREE_BETTOR') {
       const tightAdj = isNit ? 0.08 : isManiac ? -0.1 : 0;
-      if (preStrength >= 0.8 + tightAdj) {
+      if (THREE_BET_VALUE_LP.has(handCode) || preStrength >= 0.82 + tightAdj) {
         weight = 1.0;
       } else if (isWheelA || (suited && preStrength >= 0.6)) {
         weight = isManiac ? 0.65 : 0.35;
@@ -529,7 +538,7 @@ function buildWeightedRangeForOpponent(
       }
     } else if (story.preflopRole === 'OPEN_RAISER') {
       const openCutoff = Math.max(0.28, 0.72 - posScore * 0.28 - (pfr - 0.18) * 0.6);
-      if (preStrength >= openCutoff) {
+      if (RFI_RANGES[rfiKey].has(handCode) || preStrength >= openCutoff) {
         weight = 1.0;
       } else if (preStrength >= openCutoff - 0.12 && suited) {
         weight = 0.45;
@@ -538,18 +547,16 @@ function buildWeightedRangeForOpponent(
       }
     } else if (story.preflopRole === 'CALLER') {
       const callCutoff = Math.max(0.22, 0.56 - (vpip - 0.25) * 0.7);
-      // Cap top premiums (unless passive trappy opponent)
       if (preStrength >= 0.91 && pfr >= 0.14) {
-        weight = 0.25;
-      } else if (preStrength >= callCutoff) {
+        weight = 0.22;
+      } else if (CALL_OPEN_RANGES[posGroup].has(handCode) || preStrength >= callCutoff) {
         weight = 0.95;
       } else if (suited && preStrength >= callCutoff - 0.12) {
         weight = 0.4;
       } else {
-        weight = isCallingStation ? 0.25 : 0.04;
+        weight = isCallingStation ? 0.28 : 0.04;
       }
     } else {
-      // Limp / BB / Unknown
       const limpCutoff = Math.max(0.12, 0.48 - (vpip - 0.28) * 0.75);
       if (preStrength >= 0.91 && pfr >= 0.14) {
         weight = 0.2;
@@ -648,13 +655,13 @@ function sampleFromCdf(combos: WeightedCombo[], r: number): WeightedCombo {
 }
 
 /**
- * Cracked-tier weighted-range Monte Carlo equity simulation (300–500 rollouts).
- * Narrowed street-by-street against opponent actions + positions + live opponentStats.
+ * Cracked-tier weighted-range Monte Carlo equity simulation (600-800 rollouts).
+ * Narrowed street-by-street against opponent actions + 169-hand positional ranges + live opponentStats.
  */
 export function estimateEquityCracked(
   observation: BotObservation,
   rng: () => number,
-  rollouts = 400
+  rollouts = 650
 ): EquityResult {
   const { holeCards, publicState } = observation;
   const community = publicState.communityCards;
@@ -665,7 +672,7 @@ export function estimateEquityCracked(
     return { equity: 1, rollouts: 0, villainRangeCapped: true };
   }
 
-  // Prioritize the 2 most threatening/active opponents in multi-way pots for fast accuracy
+  // Prioritize the most threatening/active opponents in multi-way pots for fast accuracy
   const sortedStories = [...stories].sort((a, b) => {
     const scoreA = a.aggressionCount * 2 + (a.preflopRole === 'THREE_BETTOR' ? 3 : 0);
     const scoreB = b.aggressionCount * 2 + (b.preflopRole === 'THREE_BETTOR' ? 3 : 0);
@@ -674,10 +681,10 @@ export function estimateEquityCracked(
 
   const modeledStories = sortedStories.slice(0, 3);
   const modeledRanges = modeledStories.map((story) =>
-    buildWeightedRangeForOpponent(story, unseen, community, rng, modeledStories.length > 1 ? 180 : 240)
+    buildWeightedRangeForOpponent(story, unseen, community, rng, modeledStories.length > 1 ? 180 : 250)
   );
 
-  const totalRollouts = Math.max(300, Math.min(500, Math.round(rollouts)));
+  const totalRollouts = Math.max(450, Math.min(800, Math.round(rollouts)));
   const boardNeeded = Math.max(0, 5 - community.length);
   const workDeck = [...unseen];
   let totalEquity = 0;

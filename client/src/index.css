@@ -108,6 +108,40 @@
   transform: scale(0.97);
 }
 
+/* Sculpted casino bet-size slider */
+.casino-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  outline: none;
+}
+.casino-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #f3d488 0%, #c89336 100%);
+  border: 1.5px solid #16130d;
+  box-shadow: 0 0 8px rgba(212, 168, 83, 0.55);
+  cursor: pointer;
+  transition: transform 120ms var(--ease-out-expo);
+}
+.casino-range::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+.casino-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #f3d488 0%, #c89336 100%);
+  border: 1.5px solid #16130d;
+  box-shadow: 0 0 8px rgba(212, 168, 83, 0.55);
+  cursor: pointer;
+}
+
 /* Custom thin scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

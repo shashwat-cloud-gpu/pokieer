@@ -5,7 +5,7 @@ import {
   getBettingContext,
   getRemainingOpponents,
 } from '../actionHelpers.js';
-import { analyzePostflopHand } from '../board.js';
+import { analyzePostflopHand, computeGeometricCBetFraction } from '../board.js';
 import {
   getPositionScore,
   getPreflopHandStrength,
@@ -17,16 +17,16 @@ import {
   getPrimaryOpponentProfile,
   wasHeroLastPreflopAggressor,
 } from '../equity.js';
+import { evaluatePreflopChart } from '../preflopRanges.js';
 import { getOpponentExploitProfile } from '../stats.js';
 
 /**
- * Cracked Bot ("Range-Based + Exploitative + Balanced"):
- * - Reads live observation.opponentStats (VPIP, PFR, AF, Fold-to-C-Bet, Fold-to-3-Bet)
- *   to exploit calling stations, over-folders/nits, and maniacs/high-aggression players
- * - Street-by-street weighted opponent hand range narrowing + 400-rollout MC equity
- * - Minimum Defense Frequency (MDF = pot / (pot + bet)) vs large bets
- * - Polarized river sizing with balanced bluff-to-value ratios based on bet size
- * - Occasional monster check-raises/traps and randomized mixed strategies (rng)
+ * Cracked Bot ("169-Range Charts + Street-Narrowed 650-Rollout MC + Blockers + Multi-Street Exploits"):
+ * - Positional 169-hand RFI/3-bet/4-bet/<15BB push-fold charts dynamically bent by opponentStats
+ * - 650-rollout weighted-range MC equity narrowed street-by-street
+ * - Geometric c-bet sizing by board class (28-35% dry, 65-75% wet, 85-115% polarized river)
+ * - Blocker-driven river bluffs (nut flush / straight blockers) & unblocking hero-calls
+ * - Turn double-barreling, check-raise semibluffs on combo draws, and vulnerable top-pair protection
  */
 export function decideCrackedAction(
   observation: BotObservation,
@@ -46,7 +46,6 @@ export function decideCrackedAction(
     seatPositionMap
   );
 
-  // Aggregate table/blind/primary opponent exploit tendencies
   const primaryOpp = getPrimaryOpponentProfile(observation);
   const oppProfiles = opponents.map((o) =>
     getOpponentExploitProfile(opponentStats[o.playerId], o.playerId)
@@ -63,21 +62,21 @@ export function decideCrackedAction(
       : 0.45;
 
   if (publicState.street === 'PREFLOP') {
+    const chart = evaluatePreflopChart(holeCards, pos);
     const hi = Math.max(holeCards[0].rank, holeCards[1].rank);
     const lo = Math.min(holeCards[0].rank, holeCards[1].rank);
     const isSuited = holeCards[0].suit === holeCards[1].suit;
-    const isWheelSuitedA = isSuited && hi === 14 && lo <= 5;
     const isSuitedConnector = isSuited && hi - lo <= 2 && lo >= 5;
 
-    // Short stack (< 13 BB): exploit-adjusted push/fold
-    if (ctx.effectiveStackBB <= 13) {
+    // Short stack (< 15 BB): exploit-adjusted 169-chart push/fold
+    if (ctx.effectiveStackBB <= 15) {
       const exploitPushShift =
         (avgFoldToThreeBet - 0.5) * 0.14 - (tableAnyStation ? 0.04 : 0);
-      const pushThreshold = Math.max(0.42, 0.67 - posScore * 0.17 - exploitPushShift);
-      if (strength >= pushThreshold) {
+      const pushThreshold = Math.max(0.42, 0.68 - posScore * 0.17 - exploitPushShift);
+      if (chart.shouldPushShortStack || strength >= pushThreshold) {
         return {
           action: finalizeAction({ type: 'ALL_IN' }, validActions),
-          reasoning: `Cracked: exploitative short-stack jam (pos ${pos ?? 'seat'})`,
+          reasoning: `Cracked: <15BB push ${chart.handCode} (${chart.posGroup})`,
         };
       }
       if (validActions.canCheck) {
@@ -86,10 +85,10 @@ export function decideCrackedAction(
           reasoning: 'Cracked: check BB short-stacked',
         };
       }
-      if (ctx.potOdds <= 0.27 && strength >= 0.49) {
+      if (ctx.potOdds <= 0.28 && (chart.shouldCallOpen || strength >= 0.49)) {
         return {
           action: finalizeAction({ type: 'CALL' }, validActions),
-          reasoning: 'Cracked: pot-odds short-stack call',
+          reasoning: `Cracked: pot-odds short-stack call (${chart.handCode})`,
         };
       }
       return {
@@ -100,25 +99,21 @@ export function decideCrackedAction(
 
     // Unopened or limped pot
     if (ctx.isPreflopUnopenedOrLimped) {
-      // Exploit: steal wider vs over-folders/nits, tighten pure bluffs vs stations when limps exist
-      const stealBonus = tableAnyOverFolder ? 0.04 : 0;
-      const limpPenalty = Math.min(0.08, ctx.preflopLimpersCount * 0.03);
-      const openThreshold = 0.76 - posScore * 0.28 - stealBonus + limpPenalty;
-      const openSizeBB = (isIP ? (tableAnyStation ? 2.9 : 2.4) : 3.0) + ctx.preflopLimpersCount * 0.95;
+      const openSizeBB =
+        (isIP ? (tableAnyStation ? 3.0 : 2.4) : 3.0) + ctx.preflopLimpersCount * 0.95;
 
       if (validActions.canCheck) {
-        // BB check option vs limpers: isolate stations hard with value, mix suited blockers
-        const isoCutoff = tableAnyStation ? 0.68 : 0.73;
-        if (
-          validActions.canRaise &&
-          (strength >= isoCutoff || (isWheelSuitedA && rng() < 0.3))
-        ) {
+        const isoTrigger =
+          chart.shouldValue3Bet ||
+          (tableAnyStation && strength >= 0.67) ||
+          (chart.shouldBluff3Bet && rng() < 0.34);
+        if (validActions.canRaise && isoTrigger) {
           return {
             action: finalizeAction(
-              { type: 'RAISE', amount: Math.round(ctx.bigBlind * (3.2 + ctx.preflopLimpersCount * 0.8)) },
+              { type: 'RAISE', amount: Math.round(ctx.bigBlind * (3.2 + ctx.preflopLimpersCount * 0.85)) },
               validActions
             ),
-            reasoning: 'Cracked: exploitative BB iso-raise vs limpers',
+            reasoning: `Cracked: BB iso-raise ${chart.handCode} vs limpers`,
           };
         }
         return {
@@ -127,13 +122,17 @@ export function decideCrackedAction(
         };
       }
 
-      if (strength >= openThreshold || (isWheelSuitedA && posScore >= 0.55)) {
+      const stealWide = tableAnyOverFolder && posScore >= 0.72 && strength >= 0.48;
+      if (
+        (ctx.preflopLimpersCount === 0 && (chart.shouldOpenRFI || stealWide)) ||
+        (ctx.preflopLimpersCount >= 1 && (chart.shouldCallOpen || chart.shouldValue3Bet))
+      ) {
         return {
           action: finalizeAction(
             { type: 'RAISE', amount: Math.round(ctx.bigBlind * openSizeBB) },
             validActions
           ),
-          reasoning: `Cracked: positional + exploitative open in ${pos ?? 'seat'}`,
+          reasoning: `Cracked: positional open ${chart.handCode} (${chart.posGroup})`,
         };
       }
 
@@ -143,41 +142,33 @@ export function decideCrackedAction(
       ) {
         return {
           action: finalizeAction({ type: 'CALL' }, validActions),
-          reasoning: 'Cracked: SB defend / cheap IP over-limp with playable hand',
+          reasoning: `Cracked: SB defend / IP over-limp (${chart.handCode})`,
         };
       }
 
       return {
         action: finalizeAction({ type: 'FOLD' }, validActions),
-        reasoning: `Cracked: disciplined fold in ${pos ?? 'seat'}`,
+        reasoning: `Cracked: disciplined fold ${chart.handCode} in ${chart.posGroup}`,
       };
     }
 
     // Facing a single open raise
     if (ctx.facingRaiseCount <= 1) {
       const oppIsStation = primaryOpp?.isCallingStation ?? false;
-      const oppIsOverFolder = (primaryOpp?.foldToThreeBet ?? 0.5) >= 0.6 || (primaryOpp?.isNit ?? false);
+      const oppIsOverFolder =
+        (primaryOpp?.foldToThreeBet ?? 0.5) >= 0.6 || (primaryOpp?.isNit ?? false);
       const oppIsManiac = primaryOpp?.isManiac ?? false;
 
-      // Vs Calling Station: merged linear value 3-bet (don't 3-bet bluff!)
-      // Vs Over-Folder: expand polarized 3-bet bluffs with blockers (A2s-A5s, K9s-KJs)
-      // Vs Maniac: trap AA/KK occasionally (20%) to induce 4-bet/bluffs, 3-bet value wider!
-      const value3BetCutoff = oppIsStation ? 0.77 : oppIsManiac ? 0.79 : 0.84;
-      const trapPremium =
-        oppIsManiac && strength >= 0.95 && isIP && rng() < 0.22;
-
-      const bluff3BetProb = oppIsStation
-        ? 0.05
-        : oppIsOverFolder
-          ? 0.62
-          : 0.34;
-      const isBluff3BetHand =
-        isWheelSuitedA || (isSuited && hi >= 12 && lo >= 9) || (isSuitedConnector && posScore >= 0.6);
+      const trapPremium = oppIsManiac && strength >= 0.95 && isIP && rng() < 0.22;
+      const bluff3BetProb = oppIsStation ? 0.04 : oppIsOverFolder ? 0.44 : 0.24;
+      const linearValueVsStation = oppIsStation && strength >= 0.76;
 
       if (
         !trapPremium &&
         validActions.canRaise &&
-        (strength >= value3BetCutoff || (isBluff3BetHand && rng() < bluff3BetProb))
+        (chart.shouldValue3Bet ||
+          linearValueVsStation ||
+          (chart.shouldBluff3Bet && rng() < bluff3BetProb))
       ) {
         const mult = isIP ? 3.0 : 3.8;
         return {
@@ -185,72 +176,70 @@ export function decideCrackedAction(
             { type: 'RAISE', amount: Math.round(ctx.currentBet * mult) },
             validActions
           ),
-          reasoning: `Cracked: exploitative 3-bet (station=${oppIsStation}, overFolder=${oppIsOverFolder})`,
+          reasoning: `Cracked: exploitative 3-bet ${chart.handCode} (station=${oppIsStation}, overFolder=${oppIsOverFolder})`,
         };
       }
 
-      // Calling range: defend wider vs maniacs and in BB, tighter vs nits
-      const nitPenalty = primaryOpp?.isNit ? 0.07 : 0;
-      const maniacDiscount = oppIsManiac ? 0.06 : 0;
-      const callCutoff =
-        (pos === 'BB' ? 0.43 : isIP ? 0.54 : 0.66) + nitPenalty - maniacDiscount;
-
       const maxCallBB = pos === 'BB' ? 4.5 : 3.8;
+      const maniacCall = oppIsManiac && strength >= 0.52;
       if (
         ctx.toCall <= ctx.bigBlind * maxCallBB &&
-        (strength >= callCutoff ||
+        (chart.shouldCallOpen ||
+          maniacCall ||
           (isSuitedConnector && ctx.effectiveStack >= ctx.toCall * 12) ||
           (pos === 'BB' && isPlayableSpeculative(holeCards) && ctx.potOdds <= 0.34))
       ) {
         return {
           action: finalizeAction({ type: 'CALL' }, validActions),
-          reasoning: 'Cracked: range-balanced preflop call',
+          reasoning: `Cracked: range call ${chart.handCode} in ${chart.posGroup}`,
         };
       }
 
       return {
         action: finalizeAction({ type: 'FOLD' }, validActions),
-        reasoning: 'Cracked: fold vs preflop raise',
+        reasoning: `Cracked: fold ${chart.handCode} vs open`,
       };
     }
 
     // Facing 3-bet+
     const oppIsManiac = primaryOpp?.isManiac ?? false;
     const oppIsNit = primaryOpp?.isNit ?? false;
-    const fourBetCutoff = oppIsManiac ? 0.87 : oppIsNit ? 0.96 : 0.91;
-    const fourBetBluffHand = isWheelSuitedA && posScore >= 0.55;
-
     if (
       validActions.canRaise &&
       ctx.facingRaiseCount <= 2 &&
-      (strength >= fourBetCutoff || (!oppIsNit && fourBetBluffHand && rng() < 0.25))
+      (chart.shouldValue4Bet ||
+        (oppIsManiac && strength >= 0.87) ||
+        (!oppIsNit && chart.shouldBluff4Bet && rng() < 0.28))
     ) {
       return {
         action: finalizeAction(
           { type: 'RAISE', amount: Math.round(ctx.currentBet * 2.3) },
           validActions
         ),
-        reasoning: 'Cracked: balanced/exploitative 4-bet',
+        reasoning: `Cracked: 4-bet ${chart.handCode}`,
       };
     }
 
     const call3BetCutoff = oppIsManiac ? 0.68 : oppIsNit ? 0.86 : isIP ? 0.74 : 0.8;
-    if (strength >= call3BetCutoff && ctx.potOdds <= (oppIsManiac ? 0.42 : 0.35)) {
+    if (
+      (chart.shouldCall3Bet || strength >= call3BetCutoff) &&
+      ctx.potOdds <= (oppIsManiac ? 0.42 : 0.36)
+    ) {
       return {
         action: finalizeAction({ type: 'CALL' }, validActions),
-        reasoning: 'Cracked: defend vs 3-bet adjusted for villain tendencies',
+        reasoning: `Cracked: defend ${chart.handCode} vs 3-bet`,
       };
     }
 
     return {
       action: finalizeAction({ type: 'FOLD' }, validActions),
-      reasoning: 'Cracked: fold vs 3-bet+',
+      reasoning: `Cracked: fold ${chart.handCode} vs 3-bet+`,
     };
   }
 
-  // POSTFLOP: Weighted street-by-street range MC equity (400 rollouts) + Exploits + MDF + Polarized River
+  // POSTFLOP: 650-rollout weighted street-by-street MC equity + Blockers + Multi-Street Aggression
   const analysis = analyzePostflopHand(holeCards, publicState.communityCards);
-  const mc = estimateEquityCracked(observation, rng, 400);
+  const mc = estimateEquityCracked(observation, rng, 650);
   const isAggressor = wasHeroLastPreflopAggressor(observation);
   const oppCount = opponents.length;
 
@@ -266,72 +255,69 @@ export function decideCrackedAction(
 
   // 1. CHECKED TO HERO
   if (!ctx.facingBet) {
-    // Occasional monster check-raise trap OOP vs aggressive players on Flop/Turn
+    // Monster check-raise trap OOP vs aggressive players on dry/non-flush boards
     if (
       publicState.street !== 'RIVER' &&
       !isIP &&
       analysis.madeTier === 'MONSTER' &&
-      (oppAF >= 1.75 || !isAggressor) &&
+      (oppAF >= 1.7 || !isAggressor) &&
       !analysis.texture.flushPossible &&
-      rng() < 0.28
+      rng() < 0.26
     ) {
       return {
         action: finalizeAction({ type: 'CHECK' }, validActions),
-        reasoning: 'Cracked: slow-play monster to check-raise aggressive opponent',
+        reasoning: 'Cracked: check-raise trap monster OOP',
       };
     }
 
-    // RIVER POLARIZED STRATEGY & EXPLOIT VALUE SIZING
+    // RIVER POLARIZED STRATEGY & BLOCKER BLUFFING
     if (publicState.street === 'RIVER') {
-      // Very strong / Nutted hand -> Polarized large bet (or massive vs calling station!)
-      if (mc.equity >= 0.8 || analysis.madeTier === 'MONSTER') {
+      if (mc.equity >= 0.79 || analysis.madeTier === 'MONSTER') {
         const polarizedFraction = anyStationInHand
-          ? 1.05
-          : mc.equity >= 0.88 && rng() < 0.55
-            ? 1.15
-            : 0.82;
+          ? 1.12
+          : mc.equity >= 0.88 && rng() < 0.58
+            ? 1.18
+            : 0.86;
         return {
           action: finalizeAction(
             { type: 'BET', amount: computePotFractionBetTo(observation, polarizedFraction) },
             validActions
           ),
-          reasoning: `Cracked: polarized river value bet ${(polarizedFraction * 100).toFixed(0)}% pot (equity ${(mc.equity * 100).toFixed(0)}%)`,
+          reasoning: `Cracked: polarized river value ${(polarizedFraction * 100).toFixed(0)}% pot (eq ${(mc.equity * 100).toFixed(0)}%)`,
         };
       }
 
-      // Thin value bet (much thinner vs calling stations!)
-      const thinValueThreshold = anyStationInHand ? 0.5 : 0.59;
+      const thinValueThreshold = anyStationInHand ? 0.49 : 0.58;
       if (mc.equity >= thinValueThreshold && (analysis.hasAnyHeroPair || mc.equity >= 0.62)) {
-        const thinFraction = anyStationInHand ? 0.68 : 0.44;
+        const thinFraction = anyStationInHand ? 0.72 : 0.45;
         return {
           action: finalizeAction(
             { type: 'BET', amount: computePotFractionBetTo(observation, thinFraction) },
             validActions
           ),
-          reasoning: `Cracked: ${anyStationInHand ? 'exploitative thin value vs station' : 'merged thin river value'} (equity ${(mc.equity * 100).toFixed(0)}%)`,
+          reasoning: `Cracked: ${anyStationInHand ? 'exploitative thin value vs station' : 'merged thin river value'}`,
         };
       }
 
-      // Balanced Polarized River Bluff based on bet size alpha = bet/pot:
-      // Optimal bluff share among bets = alpha / (1 + 2 * alpha)
+      // Blocker-driven polarized river bluff (prioritizes nut-flush / straight blockers)
       if (mc.equity < 0.28 && analysis.madeTier === 'AIR') {
-        const bluffSize = 0.85;
-        const gtoBluffShare = bluffSize / (1 + 2 * bluffSize); // ~0.315
-        // Scale bluff frequency by blockers, capped villain range, and villain fold tendencies
-        let bluffProb = gtoBluffShare * 0.72;
-        if (analysis.blockerScore >= 0.45) bluffProb += 0.14;
+        const bluffSize = 0.88;
+        const gtoBluffShare = bluffSize / (1 + 2 * bluffSize);
+        let bluffProb = gtoBluffShare * 0.62;
+        if (analysis.blocksNutFlush) bluffProb += 0.24;
+        else if (analysis.blocksStraight || analysis.blockerScore >= 0.4) bluffProb += 0.14;
         if (mc.villainRangeCapped) bluffProb += 0.1;
         if (oppIsOverFolder) bluffProb += 0.18;
-        if (anyStationInHand) bluffProb = 0.04; // Don't bluff calling stations!
-        if (oppCount > 1) bluffProb *= 0.45;
+        if (anyStationInHand) bluffProb = 0.03; // Never bluff stations!
+        if (oppCount > 1) bluffProb *= 0.42;
 
-        if (rng() < Math.min(0.65, Math.max(0.03, bluffProb))) {
+        if (rng() < Math.min(0.68, Math.max(0.02, bluffProb))) {
           return {
             action: finalizeAction(
               { type: 'BET', amount: computePotFractionBetTo(observation, bluffSize) },
               validActions
             ),
-            reasoning: `Cracked: balanced/blocker polarized river bluff (size ${(bluffSize * 100).toFixed(0)}% pot)`,
+            reasoning: `Cracked: blocker river bluff (nutFlushBlock=${analysis.blocksNutFlush}, size ${Math.round(bluffSize * 100)}%)`,
           };
         }
       }
@@ -343,9 +329,15 @@ export function decideCrackedAction(
     }
 
     // FLOP / TURN WHEN CHECKED TO
-    // High equity value bet
-    if (mc.equity >= 0.73) {
-      const frac = analysis.texture.isDry ? 0.5 : 0.78;
+    const street: 'FLOP' | 'TURN' = publicState.street === 'TURN' ? 'TURN' : 'FLOP';
+    const geoSize = computeGeometricCBetFraction(
+      analysis.texture,
+      street,
+      false
+    );
+
+    if (mc.equity >= 0.72) {
+      const frac = anyStationInHand ? Math.max(0.75, geoSize) : Math.max(0.5, geoSize);
       return {
         action: finalizeAction(
           { type: 'BET', amount: computePotFractionBetTo(observation, frac) },
@@ -355,71 +347,78 @@ export function decideCrackedAction(
       };
     }
 
-    // Medium-strong value bet (thinner vs calling stations)
-    const valueCutoff = anyStationInHand ? 0.54 : 0.6;
+    // Protection / Value Bet with Top Pair+ (larger on wet draw-heavy boards)
+    const valueCutoff = anyStationInHand ? 0.52 : 0.58;
     if (mc.equity >= valueCutoff && analysis.hasTopPairOrBetter) {
-      const frac = anyStationInHand ? 0.72 : analysis.texture.isDry ? 0.42 : 0.65;
+      const frac = anyStationInHand
+        ? 0.74
+        : !analysis.texture.isDry
+          ? Math.max(0.66, geoSize)
+          : geoSize;
       return {
         action: finalizeAction(
           { type: 'BET', amount: computePotFractionBetTo(observation, frac) },
           validActions
         ),
-        reasoning: `Cracked: value/protection bet (equity ${(mc.equity * 100).toFixed(0)}%)`,
+        reasoning: `Cracked: protection/value bet on ${analysis.texture.boardClass}`,
       };
     }
 
-    // Exploitative & texture-aware C-Bet on Flop
+    // Geometric Board-Texture Flop C-Bet
     if (publicState.street === 'FLOP' && isAggressor) {
-      let cbetFreq = analysis.texture.isDry ? 0.76 : 0.48;
+      let cbetFreq = analysis.texture.isDry ? 0.78 : 0.48;
       if (oppIsOverFolder && !anyStationInHand) cbetFreq = Math.min(0.92, cbetFreq + 0.16);
-      if (anyStationInHand) cbetFreq = analysis.hasAnyHeroPair || analysis.hasFlushDraw || analysis.hasOESD ? 0.85 : 0.22;
+      if (anyStationInHand) {
+        cbetFreq =
+          analysis.hasAnyHeroPair || analysis.hasFlushDraw || analysis.hasOESD ? 0.88 : 0.2;
+      }
       if (oppCount > 1) cbetFreq *= 0.6;
-
-      const cbetSize = anyStationInHand && analysis.hasTopPairOrBetter
-        ? 0.72
-        : analysis.texture.isDry
-          ? 0.35
-          : 0.66;
 
       if (analysis.hasFlushDraw || analysis.hasOESD || rng() < cbetFreq) {
         return {
           action: finalizeAction(
-            { type: 'BET', amount: computePotFractionBetTo(observation, cbetSize) },
+            { type: 'BET', amount: computePotFractionBetTo(observation, geoSize) },
             validActions
           ),
-          reasoning: 'Cracked: exploitative/texture-aware c-bet',
+          reasoning: `Cracked: geometric ${analysis.texture.boardClass} c-bet (${Math.round(geoSize * 100)}% pot)`,
         };
       }
     }
 
-    // Turn semi-bluffs & capped-range attack vs over-folders
+    // Turn Double-Barreling (Equity + Fold-Equity + Overcard Scare / Combo Draws)
     if (publicState.street === 'TURN') {
-      if (
-        (analysis.hasFlushDraw || analysis.hasOESD) &&
-        (isIP || oppCount === 1) &&
-        rng() < (anyStationInHand ? 0.3 : 0.58)
-      ) {
-        return {
-          action: finalizeAction(
-            { type: 'BET', amount: computePotFractionBetTo(observation, 0.7) },
-            validActions
-          ),
-          reasoning: 'Cracked: turn semi-bluff barrel',
-        };
-      }
+      const hasStrongSemiBluff = analysis.hasFlushDraw || analysis.hasOESD;
+      const doubleBarrelCandidate =
+        isAggressor &&
+        oppCount === 1 &&
+        !anyStationInHand &&
+        (hasStrongSemiBluff || (analysis.overcardsCount >= 1 && analysis.blockerScore >= 0.25));
 
       if (
-        oppCount === 1 &&
-        mc.villainRangeCapped &&
-        !anyStationInHand &&
-        rng() < (oppIsOverFolder ? 0.45 : 0.24)
+        hasStrongSemiBluff &&
+        (isIP || oppCount === 1) &&
+        rng() < (anyStationInHand ? 0.34 : 0.64)
       ) {
         return {
           action: finalizeAction(
             { type: 'BET', amount: computePotFractionBetTo(observation, 0.72) },
             validActions
           ),
-          reasoning: 'Cracked: attack capped villain range on turn',
+          reasoning: 'Cracked: turn double-barrel semi-bluff',
+        };
+      }
+
+      if (
+        doubleBarrelCandidate &&
+        mc.villainRangeCapped &&
+        rng() < (oppIsOverFolder ? 0.55 : 0.32)
+      ) {
+        return {
+          action: finalizeAction(
+            { type: 'BET', amount: computePotFractionBetTo(observation, 0.74) },
+            validActions
+          ),
+          reasoning: 'Cracked: turn double-barrel attacking capped villain range',
         };
       }
     }
@@ -430,14 +429,17 @@ export function decideCrackedAction(
     };
   }
 
-  // 2. FACING A BET POSTFLOP (MDF + Exploitative + Balanced Check-Raise)
-  // Monster check-raise / raise mix
-  if ((mc.equity >= 0.78 || analysis.madeTier === 'MONSTER') && validActions.canRaise && ctx.facingRaiseCount <= 1) {
-    const raiseProb = oppIsStationHU ? 0.85 : oppIsManiac ? 0.55 : 0.7;
+  // 2. FACING A BET POSTFLOP
+  if (
+    (mc.equity >= 0.77 || analysis.madeTier === 'MONSTER') &&
+    validActions.canRaise &&
+    ctx.facingRaiseCount <= 1
+  ) {
+    const raiseProb = oppIsStationHU ? 0.88 : oppIsManiac ? 0.56 : 0.74;
     if (rng() < raiseProb) {
       return {
         action: finalizeAction(
-          { type: 'RAISE', amount: computePotFractionBetTo(observation, 0.8) },
+          { type: 'RAISE', amount: computePotFractionBetTo(observation, 0.82) },
           validActions
         ),
         reasoning: `Cracked: value/check-raise with monster (MC equity ${(mc.equity * 100).toFixed(0)}%)`,
@@ -449,7 +451,7 @@ export function decideCrackedAction(
     };
   }
 
-  // Balanced semi-bluff raise on Flop/Turn
+  // Check-Raise / IP Raise Semi-Bluff on Combo Draws & Nut Flush Draws
   if (
     publicState.street !== 'RIVER' &&
     ctx.facingRaiseCount <= 1 &&
@@ -457,24 +459,23 @@ export function decideCrackedAction(
     (analysis.hasNutFlushDraw ||
       (analysis.hasFlushDraw && analysis.hasOESD) ||
       (analysis.hasOESD && analysis.overcardsCount >= 1)) &&
-    rng() < (oppIsOverFolder ? 0.48 : oppIsStationHU ? 0.16 : 0.34)
+    rng() < (oppIsOverFolder ? 0.52 : oppIsStationHU ? 0.16 : 0.38)
   ) {
     return {
       action: finalizeAction(
         { type: 'RAISE', amount: computePotFractionBetTo(observation, 0.78) },
         validActions
       ),
-      reasoning: 'Cracked: balanced semi-bluff raise',
+      reasoning: `Cracked: ${!isIP ? 'check-raise' : 'IP raise'} combo-draw semi-bluff`,
     };
   }
 
-  // Implied odds adjustment on Flop/Turn
   let impliedBonus = 0;
   if (
     publicState.street !== 'RIVER' &&
     (analysis.hasFlushDraw || analysis.hasOESD || analysis.hasGutshot)
   ) {
-    const drawQuality = analysis.hasNutFlushDraw || analysis.hasOESD ? 0.7 : 0.35;
+    const drawQuality = analysis.hasNutFlushDraw || analysis.hasOESD ? 0.72 : 0.36;
     const texturePenalty =
       analysis.texture.isPaired || analysis.texture.fourFlushOnBoard ? 0.45 : 1.0;
     impliedBonus =
@@ -483,13 +484,12 @@ export function decideCrackedAction(
   const effectiveRequiredEquity =
     ctx.toCall > 0 ? ctx.toCall / Math.max(1, ctx.pot + impliedBonus + ctx.toCall) : 0;
 
-  // Exploitative adjustment vs Nit/Tight vs Maniac
   const villainAdjust = primaryOpp?.isNit
-    ? 0.06 // Nits rarely bluff big -> require higher equity
+    ? 0.06
     : oppIsTight && publicState.street === 'RIVER'
       ? 0.04
       : oppIsManiac
-        ? -0.05 // Maniacs over-bluff -> call lighter
+        ? -0.05
         : 0;
 
   if (mc.equity >= effectiveRequiredEquity + villainAdjust) {
@@ -507,12 +507,11 @@ export function decideCrackedAction(
     }
     return {
       action: finalizeAction({ type: 'CALL' }, validActions),
-      reasoning: `Cracked: +EV range call (MC ${(mc.equity * 100).toFixed(0)}% >= req ${((effectiveRequiredEquity + villainAdjust) * 100).toFixed(0)}%)`,
+      reasoning: `Cracked: +EV call (MC ${(mc.equity * 100).toFixed(0)}% >= req ${((effectiveRequiredEquity + villainAdjust) * 100).toFixed(0)}%)`,
     };
   }
 
-  // Minimum Defense Frequency (MDF = pot / (pot + bet)) bluff-catching defense vs large bets!
-  // Prevents aggressive opponents from profitably over-bluffing us on Turn/River.
+  // MDF + Unblocker Hero-Calling on River when Hero unblocks missed flush/straight draws
   if (
     ctx.toCall >= ctx.pot * 0.45 &&
     !primaryOpp?.isNit &&
@@ -521,15 +520,20 @@ export function decideCrackedAction(
     (analysis.hasAnyHeroPair || analysis.blockerScore >= 0.4)
   ) {
     const gapBelowReq = effectiveRequiredEquity - mc.equity;
-    if (gapBelowReq <= 0.08) {
+    const unblockerBonus =
+      publicState.street === 'RIVER' && analysis.unblocksMissedDraws ? 0.14 : 0;
+    if (gapBelowReq <= 0.09) {
       const mdfDefenseChance = Math.max(
         0.15,
-        Math.min(0.75, ctx.mdf * (oppIsManiac ? 1.15 : 0.85) - gapBelowReq * 2.5)
+        Math.min(
+          0.78,
+          ctx.mdf * (oppIsManiac ? 1.15 : 0.86) + unblockerBonus - gapBelowReq * 2.4
+        )
       );
       if (rng() < mdfDefenseChance) {
         return {
           action: finalizeAction({ type: 'CALL' }, validActions),
-          reasoning: `Cracked: MDF bluff-catch (MDF ${(ctx.mdf * 100).toFixed(0)}%, MC ${(mc.equity * 100).toFixed(0)}%)`,
+          reasoning: `Cracked: MDF/unblocker bluff-catch (unblocksMissed=${analysis.unblocksMissedDraws}, MC ${(mc.equity * 100).toFixed(0)}%)`,
         };
       }
     }

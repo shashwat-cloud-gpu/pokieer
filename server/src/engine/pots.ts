@@ -13,20 +13,29 @@ import { clockwiseDistanceAfter } from './positions.js';
  * Compute Main Pot and any Side Pots from all players' `totalHandContribution`.
  * Dead money from folded players stays inside the pot slices they contributed to,
  * while folded players are excluded from `eligibleSeatIndexes`.
+ * Side pots are ONLY split at contribution caps where at least one contributing
+ * player is genuinely ALL_IN; ordinary unequal bets (such as SB 10 vs BB 20)
+ * stay in a single Main Pot.
  * Consecutive slices with identical eligible seat lists are merged.
  */
 export function calculatePots(seats: readonly ServerSeatState[]): Pot[] {
+  let maxContribution = 0;
   const levelSet = new Set<number>();
+
   for (const seat of seats) {
-    if (seat.totalHandContribution > 0) {
+    if (seat.totalHandContribution > maxContribution) {
+      maxContribution = seat.totalHandContribution;
+    }
+    if (seat.status === 'ALL_IN' && seat.totalHandContribution > 0) {
       levelSet.add(seat.totalHandContribution);
     }
   }
 
-  if (levelSet.size === 0) {
+  if (maxContribution <= 0) {
     return [];
   }
 
+  levelSet.add(maxContribution);
   const levels = [...levelSet].sort((a, b) => a - b);
   const pots: Pot[] = [];
   let prevLevel = 0;
@@ -39,12 +48,15 @@ export function calculatePots(seats: readonly ServerSeatState[]): Pot[] {
       if (seat.totalHandContribution > prevLevel) {
         sliceAmount += Math.min(seat.totalHandContribution, level) - prevLevel;
       }
-      if (
-        seat.totalHandContribution >= level &&
+      const isInHand =
         seat.status !== 'FOLDED' &&
         seat.status !== 'BUSTED' &&
-        seat.status !== 'SITTING_OUT'
-      ) {
+        seat.status !== 'SITTING_OUT';
+      const canCompeteAtLevel =
+        seat.totalHandContribution >= level ||
+        (seat.status === 'ACTIVE' && seat.totalHandContribution > 0);
+
+      if (isInHand && canCompeteAtLevel) {
         eligibleSeatIndexes.push(seat.seatIndex);
       }
     }

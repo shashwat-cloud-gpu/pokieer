@@ -5,6 +5,8 @@ import {
   Copy,
   Lightbulb,
   LogOut,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { RoomState } from '@pokieer/shared';
 import { formatChips } from '../utils/cards';
@@ -16,6 +18,8 @@ interface HeaderProps {
   onLeaveRoom: () => void;
   beginnerAssistActive: boolean;
   onToggleBeginnerAssist: () => void;
+  isMuted?: boolean;
+  onToggleMute?: () => void;
 }
 
 export function Header({
@@ -25,6 +29,8 @@ export function Header({
   onLeaveRoom,
   beginnerAssistActive,
   onToggleBeginnerAssist,
+  isMuted = false,
+  onToggleMute,
 }: HeaderProps) {
   const [copied, setCopied] = useState(false);
 
@@ -119,6 +125,27 @@ export function Header({
 
         {/* Right: Cohesive Quiet Toolbar */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {onToggleMute && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              title={isMuted ? 'Unmute Table Audio' : 'Mute Table Audio'}
+              aria-pressed={isMuted}
+              className={`btn-tactile flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium cursor-pointer ${
+                isMuted
+                  ? 'border-white/[0.07] bg-white/[0.03] text-stone-400 hover:text-stone-200'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/18'
+              }`}
+            >
+              {isMuted ? (
+                <VolumeX className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden xl:inline">{isMuted ? 'Muted' : 'Audio'}</span>
+            </button>
+          )}
+
           {showBeginnerToggle && (
             <button
               type="button"

@@ -79,6 +79,9 @@ function runHeadlessSimulation(numHands: number, seed: number) {
   }
 
   let maxActionsObservedInHand = 0;
+  let maxDecisionMs = 0;
+  let totalDecisionMs = 0;
+  let totalDecisions = 0;
 
   for (let hand = 1; hand <= numHands; hand++) {
     // Rebuy any short/busted bot cleanly between hands
@@ -128,7 +131,12 @@ function runHeadlessSimulation(numHands: number, seed: number) {
         }
       }
 
+      const t0 = performance.now();
       const decision = decideBotAction(obs, { zeroDelay: true, rng });
+      const elapsed = performance.now() - t0;
+      if (elapsed > maxDecisionMs) maxDecisionMs = elapsed;
+      totalDecisionMs += elapsed;
+      totalDecisions += 1;
       expect(decision.thinkingDelayMs).toBe(0);
 
       state = applyAction(state, activeSeat, decision.action);
@@ -190,16 +198,28 @@ function runHeadlessSimulation(numHands: number, seed: number) {
   return {
     results,
     maxActionsObservedInHand,
+    maxDecisionMs: Number(maxDecisionMs.toFixed(2)),
+    avgDecisionMs: Number((totalDecisionMs / Math.max(1, totalDecisions)).toFixed(2)),
     statsMap,
   };
 }
 
-describe('200-hand headless multi-bot simulation', () => {
-  it('completes 200 hands with 0 crashes, exact chip conservation, realistic stats, and tier skill separation', () => {
-    const sim = runHeadlessSimulation(200, 20261204);
+describe('300-hand headless multi-bot simulation', () => {
+  it('completes 300 hands with 0 crashes, <150ms latency, exact chip conservation, and tier skill separation', () => {
+    const sim = runHeadlessSimulation(300, 20261204);
 
-    // Log metrics cleanly for diagnostic inspection
-    console.info('[200-hand simulation stats]', JSON.stringify(sim.results));
+    console.info(
+      '[300-hand simulation stats]',
+      JSON.stringify({
+        avgDecisionMs: sim.avgDecisionMs,
+        maxDecisionMs: sim.maxDecisionMs,
+        results: sim.results,
+      })
+    );
+
+    // Fast response compute latency (< 150ms per turn before human-like delay)
+    expect(sim.avgDecisionMs).toBeLessThan(50);
+    expect(sim.maxDecisionMs).toBeLessThan(150);
 
     // Exact zero-sum chip conservation across entire session
     const totalNet =
@@ -209,9 +229,9 @@ describe('200-hand headless multi-bot simulation', () => {
       sim.results.cracked.netChips;
     expect(totalNet).toBe(0);
 
-    // All bots played all 200 hands
+    // All bots played all 300 hands
     for (const tier of ['easy', 'mid', 'high', 'cracked'] as const) {
-      expect(sim.results[tier].handsPlayed).toBe(200);
+      expect(sim.results[tier].handsPlayed).toBe(300);
     }
 
     // Distinct behavioral VPIP & PFR separation
@@ -220,7 +240,7 @@ describe('200-hand headless multi-bot simulation', () => {
     expect(sim.results.cracked.pfrPct).toBeGreaterThan(sim.results.easy.pfrPct);
     expect(sim.results.high.pfrPct).toBeGreaterThan(sim.results.easy.pfrPct);
 
-    // Clear win-rate / BB-per-100 separation: skilled tiers decisively beat Easy calling station
+    // Clear win-rate / BB-per-100 separation: skilled tiers beat Easy calling station
     expect(sim.results.cracked.bbPer100).toBeGreaterThan(sim.results.easy.bbPer100);
     expect(sim.results.high.bbPer100).toBeGreaterThan(sim.results.easy.bbPer100);
     expect(sim.results.mid.bbPer100).toBeGreaterThan(sim.results.easy.bbPer100);
